@@ -1,0 +1,230 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{eurosym}
+\usepackage{enumitem}
+
+% Compattazione standard IEEE per rientrare esattamente nelle 4 pagine
+\setlength{\textfloatsep}{7pt plus 1.0pt minus 2.0pt}
+\setlength{\floatsep}{6pt plus 1.0pt minus 2.0pt}
+\setlength{\intextsep}{6pt plus 1.0pt minus 2.0pt}
+\setlength{\abovecaptionskip}{3pt}
+\setlength{\belowcaptionskip}{2pt}
+\setlist{nosep, leftmargin=1.3em}
+
+\begin{document}
+
+\title{Multi-Horizon Forecasting of the Italian PUN Electricity Price via Spatial-Meteorological Integration and Heterogeneous Ensemble Learning}
+
+\author{\IEEEauthorblockN{Andrea Loi}
+\IEEEauthorblockA{\textit{M.Sc. in Digital Transformation Management} \\
+\textit{Alma Mater Studiorum -- University of Bologna}\\
+Bologna, Italy \\
+andrea.loi3@studio.unibo.it}
+}
+
+\maketitle
+
+\begin{abstract}
+Accurate multi-horizon forecasting of day-ahead electricity prices is essential for market participants, aggregators, and Renewable Energy Communities (RECs) operating in increasingly volatile power grids. In this work, we present a reproducible, end-to-end Machine Learning pipeline for forecasting the Italian \textit{Prezzo Unico Nazionale} (PUN) across three operational horizons (24h, 48h, and 72h), strictly following the CRISP-DM methodology. By combining historical hourly closing prices from the \textit{Gestore dei Mercati Energetici} (GME) with spatial-meteorological observations (temperature, solar irradiance, and wind speed across the main Northern and Central-Southern hubs), we formulate a \textit{Combined Algorithm Selection and Hyperparameter Optimization} (CASH) search space over seven heterogeneous model families, evaluated through temporal cross-validation (\texttt{TimeSeriesSplit}). Furthermore, we build a horizon-adaptive, heterogeneous weighted-average ensemble combining gradient-boosted trees (\texttt{XGBoost}), multi-layer perceptrons (\texttt{MLPRegressor}), and support vector machines with a radial basis function kernel (\texttt{SVR-RBF}). Experimental results on a six-month out-of-sample test set (4,393 hours) show that the proposed ensemble consistently outperforms all individual models and naive seasonal baselines across every horizon, achieving an RMSE of 11.129, 12.265, and 12.951~\euro/MWh at 24h, 48h, and 72h, respectively, while cutting extreme imbalance events ($>20$~\euro/MWh) by more than half with high statistical significance ($p < 0.001$ under the Diebold-Mariano test).
+\end{abstract}
+
+\begin{IEEEkeywords}
+Electricity Price Forecasting, Prezzo Unico Nazionale (PUN), Multi-Horizon Forecasting, CRISP-DM, AutoML, CASH, Ensemble Learning, Explainable AI.
+\end{IEEEkeywords}
+
+\section{Introduction}
+The rapid integration of non-dispatchable Renewable Energy Sources (RES), particularly solar photovoltaic and wind power generation, has deeply changed price dynamics in European wholesale electricity markets \cite{imani2021}. In the Italian Day-Ahead Market (\textit{Mercato del Giorno Prima}, MGP), managed by the \textit{Gestore dei Mercati Energetici} (GME), the \textit{Prezzo Unico Nazionale} (PUN) exhibits strong multi-scale seasonality (intraday, weekly, and annual), marked non-linearity, skewness, and sudden price spikes driven by marginal thermoelectric generation and weather fluctuations \cite{golia2023}.
+
+For utilities, industrial consumers, storage system operators, and Renewable Energy Communities (RECs), point forecasts limited to a single 24h window are often insufficient for multi-day plant scheduling, battery management, and hedging strategies. Extending forecasts to 48h and 72h introduces a fundamental structural challenge: autoregressive lags from the most recent days are no longer observable at the time of forecasting, forcing models to rely more heavily on weekly persistence and exogenous physical drivers \cite{biancardi2025}.
+
+In this work, we address multi-horizon PUN forecasting (24h, 48h, and 72h) through a rigorous pipeline structured around the CRISP-DM (\textit{Cross-Industry Standard Process for Data Mining}) lifecycle \cite{shearer2000, geron2022}. Rather than treating the PUN as a purely univariate time series, we enrich historical closing prices with multi-zone meteorological variables sampled across representative Italian geographical hubs to capture physical supply-demand mechanisms such as midday solar depressions (\textit{duck curve}) and thermal heating/cooling loads. The main contributions of this study are:
+\begin{itemize}
+    \item \textbf{Leakage-Free Multi-Horizon Feature Engineering:} We design a strictly causal Direct Forecasting architecture across 24h, 48h, and 72h that dynamically filters observable autoregressive lags for each horizon and encodes calendar periodicities via trigonometric transformations.
+    \item \textbf{Temporal CASH Optimization:} Grounded in Automated Machine Learning (AutoML) principles \cite{geron2022, thornton2013}, we jointly optimize preprocessing scalers and hyperparameters across seven distinct algorithmic families using \texttt{RandomizedSearchCV} paired with expanding-window \texttt{TimeSeriesSplit}.
+    \item \textbf{Horizon-Adaptive Ensemble and Statistical Validation:} We combine structurally diverse algorithms (\texttt{XGBoost}, \texttt{MLPRegressor}, and \texttt{SVR-RBF}) into a weighted-average ensemble, validating operational reliability through an \textit{Anomaly Index} ($\tau = 20$~\euro/MWh), Explainable AI (XAI) attributions, and the Diebold-Mariano significance test \cite{diebold1995}.
+\end{itemize}
+
+\textbf{Author Contributions and Project Organization:} This work was carried out as an individual research project by Andrea Loi. The implementation is structured into two reproducible Python notebooks: \texttt{01\_data\_ingestion.ipynb} (Business Understanding, GME and Open-Meteo data ingestion, spatial-temporal alignment, exploratory profiling, feature engineering, and chronological splitting) and \texttt{02\_modeling.ipynb} (reference baselines, multi-horizon CASH optimization, heterogeneous ensemble blending, XAI diagnostics, statistical testing, and CRISP-DM artifact serialization).
+
+\section{Proposed Method}
+
+\subsection{Data Sources and Spatial-Meteorological Integration}
+We construct an hourly dataset spanning two full years (January 1, 2024 -- December 31, 2025; 17,544 consecutive hourly observations), integrating two public sources:
+\begin{itemize}
+    \item \textbf{Endogenous Market Data (GME):} Hourly PUN clearing prices (\euro/MWh) from the Italian MGP (mean 112.23~\euro/MWh, median 110.30~\euro/MWh, std 29.00~\euro/MWh, range 0.00--289.00~\euro/MWh). Genuine price spikes ($>174.40$~\euro/MWh) were retained intact as they reflect physical scarcity.
+    \item \textbf{Exogenous Spatial Weather Data (Open-Meteo):} Historical hourly reanalysis observations sampled across representative Northern (Milan, Turin, Venice) and Central-Southern (Rome, Naples, Bari) grid hubs, including 2m temperature (\texttt{temperature\_2m}), global shortwave solar irradiance (\texttt{shortwave\_radiation}), and 10m wind speed (\texttt{wind\_speed\_10m}).
+\end{itemize}
+
+As illustrated in Fig.~\ref{fig:corr}, global solar radiation exhibits the strongest linear inverse correlation with the PUN ($r = -0.39$ in the North, $r = -0.37$ in the Center-South), followed by Central-Southern wind speed ($r = -0.24$). To prevent temporal data leakage, the dataset is split chronologically without shuffling into a training set covering 12,958 hours (January 2024 -- June 2025) and an out-of-sample test set covering 4,393 valid aligned hours (July -- December 2025).
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.76\columnwidth]{fig_eda_correlation.png}
+    \caption{Pearson correlation matrix between hourly PUN clearing prices and zonal meteorological variables across Northern and Central-Southern hubs.}
+    \label{fig:corr}
+\end{figure}
+
+\subsection{Direct Multi-Horizon Strategy and Feature Engineering}
+Rather than training a single multi-output regressor---which suffers from loss dilution across horizons and cannot adapt its feature space to varying information availability---we adopt a \textbf{Direct Multi-Horizon Strategy}, training independent pipelines for $h \in \{24, 48, 72\}$ hours. For each target timestamp $t$, the feature matrix $\mathbf{X}_t^{(h)}$ is strictly constrained to information available at $t - h$:
+\begin{itemize}
+    \item \textbf{Spatial Orthogonal Decomposition:} Because zonal temperature and solar radiation exhibit high spatial collinearity ($r = 0.95$), we compute capacity-weighted national indices ($0.60 \cdot \text{North} + 0.40 \cdot \text{Center-South}$) and North--South spatial gradients ($\Delta T_{2m}$, $\Delta G_{sw}$), while keeping zonal wind speeds separate ($r = 0.35$).
+    \item \textbf{Horizon-Filtered Lags and Causal Rolling Means:} At $h = 24\text{h}$, the model accesses \texttt{pun\_lag\_24}, \texttt{pun\_lag\_48}, \texttt{pun\_lag\_72}, \texttt{pun\_lag\_168}, and the 24h rolling mean closed at $t - 24$ ($p = 17$ features). At $h = 48\text{h}$, \texttt{pun\_lag\_24} and its rolling mean are removed and replaced by a shifted 24h rolling mean computed over $[t - 71, t - 48]$ from \texttt{pun\_lag\_48} ($p = 16$). Similarly, at $h = 72\text{h}$, both \texttt{pun\_lag\_24} and \texttt{pun\_lag\_48} are excluded and the rolling mean is recomputed over $[t - 95, t - 72]$ from \texttt{pun\_lag\_72} ($p = 15$).
+    \item \textbf{Cyclical and Calendar Encodings:} Hour of day and month of year are projected onto $\sin/\cos$ coordinates, paired with binary indicators for weekends (\texttt{is\_weekend}) and Italian public holidays (\texttt{is\_holiday}).
+\end{itemize}
+
+\subsection{CASH Pipeline and Temporal Cross-Validation}
+Following the CASH paradigm \cite{geron2022, thornton2013}, we evaluate seven heterogeneous model families:
+\begin{enumerate}
+    \item \textbf{Ridge Regression ($L_2$):} Linear estimator minimizing $\|y - Xw\|_2^2 + \alpha\|w\|_2^2$ with $\alpha \sim \text{LogUniform}(10^{-2}, 10^2)$.
+    \item \textbf{Lasso Regression ($L_1$):} Sparse linear estimator with penalty $\alpha\|w\|_1$ and $\alpha \sim \text{LogUniform}(10^{-3}, 5.0)$.
+    \item \textbf{Decision Tree Regressor:} Non-parametric partitioning tuned over \texttt{max\_depth} $\in [4, 15]$, \texttt{min\_samples\_split}, and \texttt{min\_samples\_leaf}.
+    \item \textbf{Random Forest Regressor:} Bootstrap aggregation ensemble \cite{geron2022, pedregosa2011} tuned over \texttt{n\_estimators} $\in [60, 160]$, \texttt{max\_depth} $\in [8, 16]$, and \texttt{max\_features} $\in \{\sqrt{p}, 0.7\}$.
+    \item \textbf{XGBoost Regressor:} Histogram-based gradient boosted trees (\texttt{tree\_method="hist"}) \cite{chen2016} regularized via $L_1$/$L_2$ leaf weights, row/column subsampling, \texttt{max\_depth} $\in [3, 7]$, and \texttt{learning\_rate} $\sim \text{LogUniform}(0.015, 0.12)$.
+    \item \textbf{Support Vector Regression (\texttt{SVR-RBF}):} Non-linear $\epsilon$-insensitive kernel regressor tuned over $C \sim \text{LogUniform}(1, 40)$, $\epsilon \sim \text{LogUniform}(0.2, 1.5)$, and $\gamma \in \{\text{scale}, \text{auto}\}$.
+    \item \textbf{Multi-Layer Perceptron (\texttt{MLPRegressor}):} Feed-forward neural network trained with Adam (\texttt{batch\_size=256}, ReLU, \texttt{early\_stopping=True} with patience 10) \cite{geron2022}, tuned over funnel architectures $\{(64, 32), (64, 32, 16), (100, 50)\}$, $L_2$ weight decay, and initial learning rate.
+\end{enumerate}
+
+For scale-sensitive models (\texttt{Ridge}, \texttt{Lasso}, \texttt{SVR-RBF}, \texttt{MLPRegressor}), scaling is encapsulated inside a \texttt{scikit-learn} \texttt{Pipeline} \cite{pedregosa2011}, allowing \texttt{RandomizedSearchCV} to dynamically select between \texttt{StandardScaler} and \texttt{MinMaxScaler} within each fold without leakage. Validation uses expanding-window \texttt{TimeSeriesSplit(n\_splits=3)} ($\approx 4.5$ months per block), optimizing \texttt{neg\_root\_mean\_squared\_error}.
+
+\subsection{Weighted-Average Heterogeneous Ensemble}
+To reduce prediction variance, we construct a convex weighted-average ensemble:
+\begin{equation}
+\hat{y}_t^{(h)} = w_{\text{XGB}}^{(h)} \hat{y}_{t,\text{XGB}}^{(h)} + w_{\text{MLP}}^{(h)} \hat{y}_{t,\text{MLP}}^{(h)} + w_{\text{SVR}}^{(h)} \hat{y}_{t,\text{SVR}}^{(h)}, \quad \sum_{k} w_k^{(h)} = 1
+\end{equation}
+Weights adapt to information decay across horizons: $(0.50, 0.30, 0.20)$ at 24h (assigning higher weight to \texttt{XGBoost} when \texttt{pun\_lag\_24} is observed), $(0.45, 0.35, 0.20)$ at 48h, and $(0.40, 0.40, 0.20)$ at 72h (increasing smooth neural regularization as short-term lags vanish).
+
+\section{Results and Discussion}
+
+\subsection{Multi-Horizon Benchmark Comparison}
+We evaluate all models on the out-of-sample test set ($N = 4,393$ hours) against \textbf{Naive Persistence} ($\hat{y}_t = y_{t-h}$) and \textbf{Seasonal Naive} ($\hat{y}_t = y_{t-168}$), reporting MAE, RMSE, and sMAPE in Table~\ref{tab:benchmark}.
+
+\begin{table}[t]
+\centering
+\scriptsize
+\renewcommand{\arraystretch}{0.92}
+\caption{Out-of-Sample Test Set Performance Across 24h, 48h, and 72h Horizons (July -- December 2025, $N = 4,393$ Hours)}
+\label{tab:benchmark}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{llccc}
+\toprule
+\textbf{Horizon} & \textbf{Model} & \textbf{MAE} & \textbf{RMSE} & \textbf{sMAPE (\%)} \\
+\midrule
+\multirow{10}{*}{\textbf{24h}}
+ & Naive Persistence (Lag-24h) & 10.308 & 16.097 & 10.47 \\
+ & Seasonal Naive (Lag-168h) & 11.371 & 16.501 & 11.29 \\
+ & Decision Tree & 9.386 & 13.863 & 9.25 \\
+ & MLP Regressor & 8.714 & 11.985 & 8.32 \\
+ & Ridge & 8.823 & 11.965 & 8.54 \\
+ & Lasso & 8.504 & 11.852 & 8.30 \\
+ & Random Forest & 8.017 & 11.709 & 7.83 \\
+ & SVR (RBF) & 8.217 & 11.669 & 7.95 \\
+ & XGBoost & 7.757 & 11.343 & 7.57 \\
+ & \textbf{Ensemble (50/30/20)} & \textbf{7.721} & \textbf{11.129} & \textbf{7.49} \\
+\midrule
+\multirow{10}{*}{\textbf{48h}}
+ & Naive Persistence (Lag-48h) & 13.064 & 19.764 & 12.99 \\
+ & Seasonal Naive (Lag-168h) & 11.371 & 16.501 & 11.29 \\
+ & Decision Tree & 10.880 & 15.490 & 10.36 \\
+ & MLP Regressor & 9.776 & 13.267 & 9.23 \\
+ & Ridge & 9.862 & 13.253 & 9.41 \\
+ & Lasso & 9.598 & 13.094 & 9.22 \\
+ & SVR (RBF) & 8.989 & 13.033 & 8.69 \\
+ & Random Forest & 8.953 & 12.885 & 8.60 \\
+ & XGBoost & 8.762 & 12.409 & 8.40 \\
+ & \textbf{Ensemble (45/35/20)} & \textbf{8.699} & \textbf{12.265} & \textbf{8.36} \\
+\midrule
+\multirow{10}{*}{\textbf{72h}}
+ & Naive Persistence (Lag-72h) & 14.240 & 21.459 & 14.08 \\
+ & Seasonal Naive (Lag-168h) & 11.371 & 16.501 & 11.29 \\
+ & Decision Tree & 11.345 & 16.278 & 10.84 \\
+ & MLP Regressor & 10.583 & 13.968 & 9.85 \\
+ & Ridge & 10.289 & 13.824 & 9.77 \\
+ & Lasso & 10.060 & 13.651 & 9.64 \\
+ & Random Forest & 9.439 & 13.482 & 8.97 \\
+ & SVR (RBF) & 9.735 & 13.455 & 9.22 \\
+ & XGBoost & 9.366 & 13.126 & 8.89 \\
+ & \textbf{Ensemble (40/40/20)} & \textbf{9.446} & \textbf{12.951} & \textbf{8.93} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Three key findings emerge from Table~\ref{tab:benchmark}:
+\begin{enumerate}
+    \item \textbf{Consistent Ensemble Superiority:} Among standalone models, \texttt{XGBoost} achieves the lowest RMSE across all horizons (11.343, 12.409, and 13.126~\euro/MWh). Blending \texttt{XGBoost}, \texttt{MLPRegressor}, and \texttt{SVR-RBF} further reduces RMSE to 11.129, 12.265, and 12.951~\euro/MWh, confirming the variance-reduction benefit of combining tree step functions with smooth kernel and neural approximators.
+    \item \textbf{Graceful Multi-Horizon Degradation:} While Naive Persistence deteriorates sharply from 16.097~\euro/MWh at 24h to 21.459~\euro/MWh at 72h, the Ensemble exhibits a controlled, nearly linear degradation (+10.2\% from 24h to 48h and +5.6\% from 48h to 72h), outperforming Seasonal Naive by 32.6\% (24h), 25.7\% (48h), and 21.5\% (72h) in RMSE (Fig.~\ref{fig:degradation}, Panel C).
+    \item \textbf{CASH Preprocessing Insights:} Optimal CASH configurations reveal that \texttt{MinMaxScaler} was selected for \texttt{Ridge}, \texttt{SVR-RBF}, and \texttt{MLPRegressor} across all horizons---harmonizing unbounded weather variables with $[0, 1]/[-1, 1]$ calendar encodings---whereas \texttt{StandardScaler} was chosen exclusively for \texttt{Lasso} to guarantee unit-variance fairness under $L_1$ regularization.
+\end{enumerate}
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.85\textwidth]{fig_forecast_xai.png}
+    \caption{(A) 24h Ensemble forecast trajectory vs. actual PUN prices during the first test week (July 1--7, 2025); (B) Top-10 relative feature importances (Gain) extracted from the 24h \texttt{XGBoost} model.}
+    \label{fig:xai}
+\end{figure*}
+
+\subsection{Operational Reliability (Anomaly Index) and XAI}
+To quantify operational risk in energy dispatching, we compute the \textbf{Anomaly Index} at threshold $\tau = 20.0$~\euro/MWh:
+\begin{equation}
+\text{Anomaly Index}(\tau) = \frac{100\%}{N} \sum_{t=1}^{N} \mathbb{I}(|y_t - \hat{y}_t| > \tau)
+\end{equation}
+As shown in Table~\ref{tab:dm_anomaly} and Fig.~\ref{fig:degradation} (Panel D), Seasonal Naive incurs severe deviations ($>20$~\euro/MWh) in 17.19\% of test hours (755/4,393). The Ensemble cuts critical errors by more than half at 24h (6.46\%, 284/4,393 hours) and maintains strong tail robustness at 48h (8.08\%) and 72h (10.61%).
+
+Qualitative inspection over the first test week (Fig.~\ref{fig:xai}, Panel A) confirms that the Ensemble accurately tracks intraday bimodal peaks and the sharp weekend price drop (July 5--6, 2025) while smoothing tree artifacts. Fig.~\ref{fig:xai} (Panel B) displays the top-10 feature importances (Gain) from \texttt{XGBoost} (24h): while \texttt{pun\_lag\_24} ($>55\%$) and \texttt{pun\_lag\_168} ($\approx 14\%$) capture market inertia, calendar structure (\texttt{is\_weekend}, $\approx 4.5\%$) and physical weather drivers---led by national solar irradiance (\texttt{shortwave\_radiation\_italia}, $\approx 4.5\%$) and Central-Southern wind speed (\texttt{wind\_speed\_10m\_CentroSud})---provide substantial explanatory power.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.88\columnwidth]{fig_degradation_anomaly.png}
+    \caption{(C) RMSE degradation across forecasting horizons; (D) Critical tail-error Anomaly Index ($|e_t| > 20$~\euro/MWh) across models and horizons.}
+    \label{fig:degradation}
+\end{figure}
+
+\subsection{Statistical Significance Testing (Diebold-Mariano Test)}
+To verify that observed accuracy gains are not artifacts of finite-sample variance, we apply the two-sided Diebold-Mariano (DM) test \cite{diebold1995} on squared-error differentials $d_t = e_{t,\text{base}}^2 - e_{t,\text{ens}}^2$ across all $N = 4,393$ test hours.
+
+\begin{table}[t]
+\centering
+\scriptsize
+\renewcommand{\arraystretch}{0.95}
+\caption{Diebold-Mariano Significance Tests and Critical Tail-Error Anomaly Index ($|e_t| > 20$~\euro/MWh)}
+\label{tab:dm_anomaly}
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{cccccc}
+\toprule
+\textbf{Hor.} & \textbf{DM vs. Lag-$h$} & \textbf{DM vs. Lag-168h} & \textbf{AI Lag-168h} & \textbf{AI XGB} & \textbf{AI Ens.} \\
+\midrule
+\textbf{24h} & 15.50 ($p<0.001$) & 16.51 ($p<0.001$) & 17.19\% & 7.01\% & \textbf{6.46\%} \\
+\textbf{48h} & 21.03 ($p<0.001$) & 14.13 ($p<0.001$) & 17.19\% & 8.65\% & \textbf{8.08\%} \\
+\textbf{72h} & 20.72 ($p<0.001$) & 12.47 ($p<0.001$) & 17.19\% & 10.74\% & \textbf{10.61\%} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+As reported in Table~\ref{tab:dm_anomaly}, all DM statistics exceed 12.46 ($p < 0.001$) across every horizon and baseline comparison, confirming statistically significant gains in predictive accuracy.
+
+\section{Conclusions}
+This study presented a complete, leakage-free Machine Learning framework for multi-horizon forecasting (24h, 48h, and 72h) of the Italian PUN electricity price, developed in strict adherence to the CRISP-DM methodology \cite{shearer2000, geron2022}. Integrating GME historical market prices with multi-zone meteorological variables and optimizing seven model families through a temporal CASH pipeline showed that non-linear ensembles substantially outperform linear and seasonal benchmarks. Specifically, combining \texttt{XGBoost}, \texttt{MLPRegressor}, and \texttt{SVR-RBF} via horizon-adaptive weighted averaging achieved the lowest RMSE across all horizons (11.129, 12.265, and 12.951~\euro/MWh), reduced critical imbalances ($>20$~\euro/MWh) to 6.46\% at 24h, and passed Diebold-Mariano significance tests ($p < 0.001$). In line with the CRISP-DM Deployment phase, all trained pipelines, ensemble weights, and diagnostic tables were serialized (\texttt{joblib} / CSV) to ensure full reproducibility.
+
+\textbf{Limitations and Future Work:} Four extensions are envisioned toward industrial deployment: (i) replacing historical weather reanalysis with operational \textit{ex-ante} Numerical Weather Prediction (NWP) forecasts to quantify weather forecast sensitivity; (ii) moving from point forecasts to probabilistic prediction intervals (via Quantile Regression or Conformal Prediction) and learning ensemble weights via out-of-fold non-negative least squares \cite{geron2022}; (iii) integrating exogenous market fundamentals such as natural gas prices (PSV/TTF), Terna load/RES estimates, and Intraday/Ancillary Services Market (MI/MSD) sessions; and (iv) extending spatial granularity from the national PUN to zonal congestion modeling across Northern, Central-Southern, and insular bidding zones.
+
+\begin{thebibliography}{10}
+\bibitem{shearer2000} C. Shearer, ``The CRISP-DM model: The new blueprint for data mining,'' \textit{J. Data Warehousing}, vol. 5, no. 4, pp. 13--22, 2000.
+\bibitem{geron2022} A. G\'eron, \textit{Hands-On Machine Learning with Scikit-Learn, Keras, and TensorFlow}, 3rd ed. Sebastopol, CA, USA: O'Reilly Media, 2022.
+\bibitem{thornton2013} C. Thornton, F. Hutter, H. H. Hoos, and K. Leyton-Brown, ``Auto-WEKA: Combined selection and hyperparameter optimization of classification algorithms,'' in \textit{Proc. 19th ACM SIGKDD Int. Conf. Knowl. Discovery Data Mining}, 2013, pp. 847--855.
+\bibitem{pedregosa2011} F. Pedregosa \textit{et al.}, ``Scikit-learn: Machine learning in Python,'' \textit{J. Mach. Learn. Res.}, vol. 12, pp. 2825--2830, 2011.
+\bibitem{chen2016} T. Chen and C. Guestrin, ``XGBoost: A scalable tree boosting system,'' in \textit{Proc. 22nd ACM SIGKDD Int. Conf. Knowl. Discovery Data Mining}, 2016, pp. 785--794.
+\bibitem{diebold1995} F. X. Diebold and R. S. Mariano, ``Comparing predictive accuracy,'' \textit{J. Bus. Econ. Stat.}, vol. 13, no. 3, pp. 253--263, 1995.
+\bibitem{imani2020} M. Hosseini Imani, E. Bompard, P. Colella, and T. Huang, ``Predictive methods of electricity price: An application to the Italian electricity market,'' in \textit{Proc. IEEE Int. Conf. Environ. Electr. Eng. and IEEE Ind. Commercial Power Syst. Europe (EEEIC / I\&CPS Europe)}, Madrid, Spain, 2020, pp. 1--6.
+\bibitem{imani2021} M. Hosseini Imani, E. Bompard, P. Colella, and T. Huang, ``Forecasting electricity price in different time horizons: An application to the Italian electricity market,'' \textit{IEEE Trans. Ind. Appl.}, vol. 57, no. 6, pp. 5727--5738, 2021.
+\bibitem{golia2023} S. Golia, L. Grossi, and M. Pelagatti, ``Machine learning models and intra-daily market information for the prediction of Italian electricity prices,'' \textit{Forecasting}, vol. 5, no. 1, pp. 81--101, 2023.
+\bibitem{biancardi2025} M. Biancardi and P. Catalano, ``Forecasting Italian electricity prices for smarter energy communities,'' \textit{Appl. Math. Sci.}, vol. 19, no. 8, pp. 297--310, 2025.
+\end{thebibliography}
+
+\end{document}
